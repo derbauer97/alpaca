@@ -65,6 +65,7 @@ type ProxyFinder struct {
 	wrapper     *PACWrapper
 	blocked     *blocklist
 	enableSocks bool
+	onPACUpdate func()
 	// graceUntil suppresses blockProxy() calls for a short period after a
 	// network change is detected. This prevents the race where a concurrent
 	// request fails (because the network is not yet fully stable) and
@@ -74,8 +75,14 @@ type ProxyFinder struct {
 	sync.Mutex
 }
 
-func NewProxyFinder(pacurl string, wrapper *PACWrapper, enableSocks bool) *ProxyFinder {
-	pf := &ProxyFinder{wrapper: wrapper, blocked: newBlocklist(), enableSocks: enableSocks, now: time.Now}
+func NewProxyFinder(pacurl string, wrapper *PACWrapper, enableSocks bool, onPACUpdate func()) *ProxyFinder {
+	pf := &ProxyFinder{
+		wrapper:     wrapper,
+		blocked:     newBlocklist(),
+		enableSocks: enableSocks,
+		onPACUpdate: onPACUpdate,
+		now:         time.Now,
+	}
 	pf.runner = new(PACRunner)
 	pf.fetcher = newPACFetcher(pacurl)
 	pf.checkForUpdates()
@@ -100,6 +107,8 @@ func (pf *ProxyFinder) WrapHandler(next http.Handler) http.Handler {
 }
 
 func (pf *ProxyFinder) checkForUpdates() {
+	notify := func() {}
+	defer func() { notify() }()
 	pf.Lock()
 	defer pf.Unlock()
 	pacjs := pf.fetcher.download()
@@ -117,6 +126,9 @@ func (pf *ProxyFinder) checkForUpdates() {
 		log.Printf("Error running PAC JS: %q", err)
 	} else {
 		pf.wrapper.Wrap(pacjs)
+		if pf.onPACUpdate != nil {
+			notify = pf.onPACUpdate
+		}
 	}
 }
 
