@@ -17,7 +17,11 @@ package main
 import (
 	"log"
 	"net"
+	"os"
 	"slices"
+	"strconv"
+	"sync"
+	"time"
 )
 
 type netMonitor interface {
@@ -31,8 +35,9 @@ type netMonitorImpl struct {
 	dial     func(network, addr string) (net.Conn, error)
 }
 
-func newNetMonitor() *netMonitorImpl {
-	return &netMonitorImpl{getAddrs: net.InterfaceAddrs, dial: net.Dial}
+func newNetMonitor() netMonitor {
+	impl := &netMonitorImpl{getAddrs: net.InterfaceAddrs, dial: net.Dial}
+	return newThrottledNetMonitor(impl, getCheckInterval(), time.Now)
 }
 
 func (nm *netMonitorImpl) addrsChanged() bool {
@@ -110,4 +115,62 @@ func (nm *netMonitorImpl) probeRoute(host string, ipv4only bool) net.IP {
 		return nil
 	}
 	return local.IP
+}
+
+// throttledNetMonitor wraps a netMonitor and rate-limits how often the
+// underlying (expensive) check actually runs.
+//
+// addrsChanged() on the underlying netMonitorImpl runs 1 syscall
+// (net.InterfaceAddrs) plus 6 UDP dials (for route probing) on every single
+// call. Before this wrapper, ProxyFinder.checkForUpdates() called
+// addrsChanged() on EVERY proxied request (via WrapHandler), so a busy
+// client (browser, Teams, etc.) making hundreds of requests per second paid
+// that syscall cost hundreds of times per second, even though the network
+// essentially never changes between two consecutive requests.
+//
+// This wrapper caches the result for checkInterval and only re-runs the
+// underlying check once that interval has elapsed, trading a small bounded
+// delay in change-detection latency (at most checkInterval) for a large
+// reduction in syscalls under load.
+type throttledNetMonitor struct {
+	inner    netMonitor
+	interval time.Duration
+	now      func() time.Time
+
+	mu          sync.Mutex
+	lastCheck   time.Time
+	lastResult  bool
+	everChecked bool
+}
+
+func newThrottledNetMonitor(inner netMonitor, interval time.Duration, now func() time.Time) *throttledNetMonitor {
+	return &throttledNetMonitor{inner: inner, interval: interval, now: now}
+}
+
+func (t *throttledNetMonitor) addrsChanged() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.everChecked && t.now().Sub(t.lastCheck) < t.interval {
+		return t.lastResult
+	}
+	t.lastCheck = t.now()
+	t.everChecked = true
+	t.lastResult = t.inner.addrsChanged()
+	return t.lastResult
+}
+
+// getCheckInterval returns the minimum time between actual network-state
+// checks performed by throttledNetMonitor. See its doc comment for
+// rationale.
+//
+// Configurable via ALPACA_NETCHECK_INTERVAL (milliseconds). Set to 0 to
+// disable throttling (check on every request, matching pre-throttle
+// behaviour). Default: 250.
+func getCheckInterval() time.Duration {
+	if val := os.Getenv("ALPACA_NETCHECK_INTERVAL"); val != "" {
+		if ms, err := strconv.Atoi(val); err == nil && ms >= 0 {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	return 250 * time.Millisecond
 }

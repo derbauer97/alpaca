@@ -186,3 +186,52 @@ func TestNetworkMonitor(t *testing.T) {
 	network.state = "offline"
 	assert.True(t, nm.addrsChanged())
 }
+
+func TestThrottledNetMonitor(t *testing.T) {
+	calls := 0
+	inner := &spyNetMonitor{result: true, onCall: func() { calls++ }}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	tm := newThrottledNetMonitor(inner, 250*time.Millisecond, clock)
+
+	// First call always hits the inner monitor.
+	assert.True(t, tm.addrsChanged())
+	assert.Equal(t, 1, calls)
+
+	// Calls within the interval reuse the cached result without hitting
+	// the inner monitor again, even if the inner monitor's "true" result
+	// would otherwise suggest a change.
+	inner.result = false
+	assert.True(t, tm.addrsChanged(), "should return cached result, not re-check")
+	assert.Equal(t, 1, calls, "should not call inner monitor again within interval")
+
+	// Once the interval elapses, the inner monitor is consulted again.
+	now = now.Add(300 * time.Millisecond)
+	assert.False(t, tm.addrsChanged())
+	assert.Equal(t, 2, calls)
+}
+
+func TestThrottledNetMonitorZeroIntervalChecksEveryTime(t *testing.T) {
+	calls := 0
+	inner := &spyNetMonitor{result: true, onCall: func() { calls++ }}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	tm := newThrottledNetMonitor(inner, 0, clock)
+
+	tm.addrsChanged()
+	tm.addrsChanged()
+	tm.addrsChanged()
+	assert.Equal(t, 3, calls, "zero interval should check on every call")
+}
+
+type spyNetMonitor struct {
+	result bool
+	onCall func()
+}
+
+func (f *spyNetMonitor) addrsChanged() bool {
+	if f.onCall != nil {
+		f.onCall()
+	}
+	return f.result
+}

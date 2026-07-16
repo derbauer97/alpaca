@@ -291,6 +291,7 @@ can set this manually using the `-C` flag.
 | `ALPACA_PROXY_AUTH_ALLOWLIST` | Comma-separated DNS suffixes that may receive proxy credentials. Applies uniformly to Basic, NTLM, and Negotiate. Default is permissive (any host); set to `*` for the explicit permissive form. See "Restricting where Alpaca sends credentials" above. |
 | `NTLM_USERNAME` / `NTLM_DOMAIN` | Used by the keyring credential source (Linux/GNOME, Windows) |
 | `ALPACA_GRACE_PERIOD`          | Seconds to suppress proxy-blocking after a network change is detected. Prevents a race where concurrent requests re-block the proxy before the network is fully stable. Default: `0` (disabled). Set to e.g. `3` to enable. |
+| `ALPACA_NETCHECK_INTERVAL`     | Milliseconds between network-change checks (interface addresses + route probing). This check previously ran on every single proxied request; throttling it reduces syscall overhead under load at the cost of up to this much extra latency in detecting a real network change. Default: `250`. Set to `0` to check on every request (pre-throttle behaviour). |
 
 ---
 
